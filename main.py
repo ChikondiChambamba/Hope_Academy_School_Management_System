@@ -69,8 +69,10 @@ class Application:
 
         if check_database_connection():
             # Bring older MySQL databases up to date with columns the app relies on.
-            from models.finance import FeeType
+            from models.finance import FeePayment, FeeType, FinancialManager
             FeeType.ensure_fee_rule_columns()
+            FeePayment._ensure_void_table()
+            FinancialManager._ensure_salary_monthly_table()
             return
         cfg = config.Config.DB_CONFIG
         if not messagebox.askyesno(

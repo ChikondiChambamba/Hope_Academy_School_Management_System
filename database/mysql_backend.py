@@ -108,6 +108,11 @@ class MySQLBackend(SessionState):
         parts += [f"{c} = {expr}" for c, expr in (set_sql or {}).items()]
         return "ON DUPLICATE KEY UPDATE " + ", ".join(parts)
 
+    @staticmethod
+    def upsert_value(column: str) -> str:
+        """Inside upsert_clause set_sql: the value the INSERT tried to write."""
+        return f"VALUES({column})"
+
     # queries
     def execute_query(self, query: str, params: Sequence = None, fetch: bool = False):
         connection = cursor = None

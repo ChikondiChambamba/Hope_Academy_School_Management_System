@@ -182,6 +182,8 @@ class FinanceRolloverSetupMixin:
             col_names = {row.get('COLUMN_NAME') for row in cols}
             if 'is_paid' not in col_names:
                 db.execute_query("ALTER TABLE teacher_salary_monthly ADD COLUMN is_paid TINYINT(1) NOT NULL DEFAULT 0 AFTER net_salary")
+            if 'expense_id' not in col_names:
+                db.execute_query("ALTER TABLE teacher_salary_monthly ADD COLUMN expense_id INT NULL AFTER is_paid")
         except Exception:
             pass
 

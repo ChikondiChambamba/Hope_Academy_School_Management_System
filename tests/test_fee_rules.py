@@ -82,5 +82,7 @@ class SchemaUpgradeTestCase(SQLiteTestCase):
         rows = {r["fee_name"]: r["new_students_only"] for r in
                 upgraded.execute_query("SELECT fee_name, new_students_only FROM fee_types", fetch=True)}
         self.assertEqual(rows, {"Registration Fee": 1, "Uniform": 1, "Tuition": 0})
-        self.assertEqual(upgraded.execute_query("PRAGMA user_version", fetch=True)[0]["user_version"], 2)
+        self.assertEqual(upgraded.execute_query("PRAGMA user_version", fetch=True)[0]["user_version"],
+                         sqlite_backend.SCHEMA_VERSION)
+        self.assertTrue(upgraded.table_exists("voided_payments"))       # later upgrades applied too
         upgraded.close()

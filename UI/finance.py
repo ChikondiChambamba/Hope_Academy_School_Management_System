@@ -202,7 +202,9 @@ class FinanceTab:
         ttk.Label(summary_frame, textvariable=self.today_total_var, font=('Arial', 12, 'bold')).pack(side='left', padx=5)
         
         ttk.Button(summary_frame, text="Refresh", command=self.load_recent_payments).pack(side='right', padx=5)
-        ttk.Button(summary_frame, text="Delete Selected", command=self.delete_payment).pack(side='right', padx=5)
+        ttk.Button(summary_frame, text="Voided Payments...", command=self.show_voided_payments).pack(side='right', padx=5)
+        ttk.Button(summary_frame, text="Void Selected...", command=self.void_payment).pack(side='right', padx=5)
+        ttk.Button(summary_frame, text="Print Receipt", command=self.print_receipt).pack(side='right', padx=5)
         # Setup payments context menu (edit/delete)
         self.setup_payments_context_menu()
 
@@ -734,9 +736,10 @@ class FinanceTab:
     def setup_payments_context_menu(self):
         """Setup context menu for payments tree"""
         self.payments_menu = tk.Menu(self.frame, tearoff=0)
+        self.payments_menu.add_command(label="Print Receipt", command=self.print_receipt)
         self.payments_menu.add_command(label="Edit Payment", command=self.edit_payment)
         self.payments_menu.add_separator()
-        self.payments_menu.add_command(label="Delete Payment", command=self.delete_payment)
+        self.payments_menu.add_command(label="Void Payment...", command=self.void_payment)
         self.payments_tree.bind("<Button-3>", self.show_payments_context_menu)
         # Double-click to edit
         self.payments_tree.bind('<Double-1>', lambda e: self.edit_payment())
@@ -747,24 +750,89 @@ class FinanceTab:
             self.payments_tree.selection_set(item)
             self.payments_menu.post(event.x_root, event.y_root)
 
-    def delete_payment(self):
-        """Delete selected payment record"""
+    def _selected_payment_id(self, action: str):
         selected = self.payments_tree.selection()
         if not selected:
-            messagebox.showwarning('Select', 'Select a payment to delete')
-            return
-        item = self.payments_tree.item(selected[0], 'values')
-        fee_id = item[0]
-        if not messagebox.askyesno('Confirm', 'Permanently delete selected payment?'):
+            messagebox.showwarning('Select', f'Select a payment to {action}')
+            return None
+        return int(self.payments_tree.item(selected[0], 'values')[0])
+
+    def print_receipt(self, fee_id=None):
+        """Create the payment's receipt PDF and open it for printing."""
+        fee_id = fee_id or self._selected_payment_id('print')
+        if not fee_id:
             return
         try:
-            db.execute_query('DELETE FROM student_fees WHERE fee_id=%s', (fee_id,))
-            messagebox.showinfo('Success', 'Payment deleted')
-            self.load_recent_payments()
-            self.load_student_balances()
-            self.load_financial_summary()
+            from utils.receipt_pdf import generate_receipt, open_file
+            path = generate_receipt(fee_id)
+            open_file(path)
         except Exception as e:
-            messagebox.showerror('Error', str(e))
+            messagebox.showerror('Receipt', f'The receipt could not be created:\n{e}')
+
+    def void_payment(self):
+        """Cancel a payment, with a reason. It is kept in Voided Payments, never deleted."""
+        fee_id = self._selected_payment_id('void')
+        if not fee_id:
+            return
+        from models.finance import FeePayment
+        ok, message = FeePayment.check_changeable(fee_id)
+        if not ok:
+            messagebox.showwarning('Closed term', message)
+            return
+        row = (db.execute_query(
+            "SELECT sf.receipt_number, sf.amount_paid, sf.payment_date, CONCAT(s.first_name, ' ', s.last_name) AS name "
+            "FROM student_fees sf JOIN students s ON s.student_id = sf.student_id WHERE sf.fee_id = %s",
+            (fee_id,), fetch=True) or [None])[0]
+        if not row:
+            messagebox.showerror('Void', 'Payment not found')
+            return
+        from tkinter import simpledialog
+        reason = simpledialog.askstring(
+            'Void payment',
+            f"Void receipt {row['receipt_number']}: {format_currency(float(row['amount_paid']))} "
+            f"from {row['name']} on {row['payment_date']}?\n\n"
+            "The money will no longer count, but the payment stays on record under Voided Payments.\n\n"
+            "Reason (required):",
+            parent=self.frame)
+        if reason is None:
+            return
+        ok, message = FeePayment.void(fee_id, reason)
+        if not ok:
+            messagebox.showwarning('Void', message)
+            return
+        messagebox.showinfo('Voided', message)
+        self.load_recent_payments()
+        self.load_student_balances()
+        self.load_financial_summary()
+
+    # Kept for older callers: deleting a payment now means voiding it.
+    delete_payment = void_payment
+
+    def show_voided_payments(self):
+        """List voided payments with their reasons."""
+        from models.finance import FeePayment
+        win = tk.Toplevel(self.frame)
+        win.title('Voided Payments')
+        win.geometry('980x420')
+        win.transient(self.frame.winfo_toplevel())
+        cols = ('Voided', 'By', 'Receipt', 'Pupil', 'Fee', 'Amount', 'Paid on', 'Reason')
+        tree = ttk.Treeview(win, columns=cols, show='headings')
+        for col, width in zip(cols, (130, 90, 120, 160, 160, 90, 90, 240)):
+            tree.heading(col, text=col)
+            tree.column(col, width=width, stretch=(col == 'Reason'))
+        scroll = ttk.Scrollbar(win, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side='left', fill='both', expand=True, padx=(10, 0), pady=10)
+        scroll.pack(side='left', fill='y', pady=10)
+        rows = FeePayment.get_voided()
+        for r in rows:
+            tree.insert('', 'end', values=(
+                str(r.get('voided_at') or '')[:16], r.get('voided_by') or '', r.get('receipt_number') or '',
+                f"{r.get('student_name') or ''} ({r.get('student_code') or ''})",
+                f"{r.get('fee_name') or ''} {r.get('term') or ''}", format_currency(float(r['amount_paid'])),
+                str(r.get('payment_date') or ''), r.get('void_reason') or ''))
+        if not rows:
+            tree.insert('', 'end', values=('', '', '', 'No payments have been voided.', '', '', '', ''))
 
     def edit_payment(self):
         """Edit selected payment using the standard FeePaymentDialog in edit mode"""
@@ -774,6 +842,11 @@ class FinanceTab:
             return
         item = self.payments_tree.item(selected[0], 'values')
         fee_id = item[0]
+        from models.finance import FeePayment
+        ok, message = FeePayment.check_changeable(fee_id)
+        if not ok:
+            messagebox.showwarning('Closed term', message)
+            return
         try:
             query = """
                 SELECT sf.*, s.first_name, s.last_name, s.class as class_name, s.student_code, ft.fee_name
@@ -1182,6 +1255,15 @@ class FinanceTab:
             text="Update Paid Status",
             command=self.update_salary_paid_status
         ).pack(side='left', padx=10)
+        ttk.Button(
+            paid_row,
+            text="Pay All Unpaid (month)",
+            command=self.pay_all_salaries
+        ).pack(side='left')
+        ttk.Label(info_frame, foreground='#555', wraplength=360, text=(
+            "Paying a salary records it under the 'Salaries' expenses automatically "
+            "(gross salary, which includes any advances). Do not also enter it as an expense.")
+        ).pack(anchor='w')
         
         # Record advance form
         advance_frame = ttk.LabelFrame(left_frame, text="Record Salary Advance", padding=15)
@@ -2290,7 +2372,8 @@ class FinanceTab:
             # Update receipt if generated
             if payment.receipt_number:
                 self.receipt_var.set(payment.receipt_number)
-            messagebox.showinfo("Success", msg)
+            if messagebox.askyesno("Payment recorded", f"{msg}\n\nPrint the receipt now?"):
+                self.print_receipt(payment.fee_id)
             
             # Clear form and refresh data
             self.clear_payment_form()
@@ -2973,34 +3056,43 @@ class FinanceTab:
             pass
 
     def update_salary_paid_status(self):
-        """Set salary paid/unpaid for selected teacher in selected month."""
+        """Pay or un-pay the selected teacher for the selected month (records/removes the expense)."""
+        sel = self.staff_teacher_var.get()
+        if not sel:
+            messagebox.showwarning("No Selection", "Please select a teacher")
+            return
         try:
-            sel = self.staff_teacher_var.get()
-            if not sel:
-                messagebox.showwarning("No Selection", "Please select a teacher")
-                return
             teacher_id = int(sel.split(':')[0])
-            payroll_month = self._selected_salary_month()
-            is_paid = 1 if self.salary_paid_var.get() else 0
-
-            # Ensure monthly snapshot row exists before updating paid flag.
-            try:
-                from models.finance import FinancialManager
-                FinancialManager.generate_monthly_salary_snapshot(payroll_month)
-            except Exception:
-                pass
-
-            db.execute_query(
-                """
-                INSERT INTO teacher_salary_monthly (teacher_id, payroll_month, is_paid)
-                VALUES (%s, %s, %s)
-                """ + db.upsert_clause(("teacher_id", "payroll_month"), set_new=("is_paid",)),
-                (teacher_id, payroll_month, is_paid)
-            )
-            messagebox.showinfo("Success", "Salary paid status updated")
-            self.on_staff_teacher_selected()
+            from models.finance import FinancialManager
+            ok, message = FinancialManager.mark_salary_paid(
+                teacher_id, self._selected_salary_month(), bool(self.salary_paid_var.get()))
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to update paid status: {e}")
+            ok, message = False, f"Failed to update paid status: {e}"
+        (messagebox.showinfo if ok else messagebox.showerror)("Salary", message)
+        self.on_staff_teacher_selected()
+        self.load_staff_salaries()
+        self.load_recent_expenses()
+        self.load_financial_summary()
+
+    def pay_all_salaries(self):
+        """Pay every active teacher not yet paid for the selected month."""
+        month = self._selected_salary_month()
+        if not messagebox.askyesno("Pay salaries", f"Mark every unpaid salary for {month} as paid?\n\n"
+                                   "Each one is recorded under the 'Salaries' expenses."):
+            return
+        from models.finance import FinancialManager
+        try:
+            result = FinancialManager.pay_all_salaries(month)
+        except Exception as e:
+            messagebox.showerror("Salary", f"Paying salaries failed: {e}")
+            return
+        text = f"Paid {result['paid']} salaries for {month}, total {format_currency(result['total'])}."
+        if result['skipped']:
+            text += "\n\nNot paid:\n" + "\n".join(result['skipped'][:10])
+        messagebox.showinfo("Salary", text)
+        self.load_staff_salaries()
+        self.load_recent_expenses()
+        self.load_financial_summary()
 
     def save_allowance(self):
         """Save allowance amount for selected teacher"""

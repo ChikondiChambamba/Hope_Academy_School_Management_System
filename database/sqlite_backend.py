@@ -25,7 +25,7 @@ def _schema_file() -> Path:
     return bundled if bundled.exists() else Path(__file__).resolve().parent / "schema_sqlite.sql"
 
 # Bump when schema_sqlite.sql changes and add the upgrade step to _MIGRATIONS.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _MIGRATIONS: Dict[int, str] = {  # {version: SQL script upgrading version-1 -> version}
     # v2: "new pupils only" is a fee-type setting instead of a rule on the fee name.
     2: """
@@ -33,7 +33,37 @@ _MIGRATIONS: Dict[int, str] = {  # {version: SQL script upgrading version-1 -> v
         UPDATE fee_types SET new_students_only = 1
          WHERE LOWER(fee_name) LIKE '%registration%' OR LOWER(fee_name) LIKE '%uniform%';
     """,
+    # v3: payments are voided (moved to voided_payments) instead of deleted;
+    #     a paid salary links to the expense it created.
+    3: lambda conn: _upgrade_to_v3(conn),
 }
+
+
+
+def _upgrade_to_v3(conn) -> None:
+    """Add voided_payments and teacher_salary_monthly.expense_id (only what is missing)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS voided_payments (
+            void_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fee_id INTEGER NOT NULL,
+            student_id INTEGER NOT NULL,
+            fee_type_id INTEGER NOT NULL,
+            amount_paid DECIMAL(10,2) NOT NULL,
+            payment_date DATE NOT NULL,
+            payment_method TEXT,
+            receipt_number TEXT COLLATE NOCASE,
+            description TEXT,
+            recorded_at TIMESTAMP,
+            void_reason TEXT NOT NULL,
+            voided_by TEXT,
+            voided_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_voided_student ON voided_payments (student_id);
+        CREATE INDEX IF NOT EXISTS idx_voided_receipt ON voided_payments (receipt_number);
+    """)
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(teacher_salary_monthly)").fetchall()}
+    if "expense_id" not in columns:
+        conn.execute("ALTER TABLE teacher_salary_monthly ADD COLUMN expense_id INTEGER")
 
 
 # --- value conversion --------------------------------------------------------
@@ -239,7 +269,8 @@ class SQLiteBackend(SessionState):
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 return
             for target in range(max(version, 1) + 1, SCHEMA_VERSION + 1):
-                conn.executescript(_MIGRATIONS[target])
+                step = _MIGRATIONS[target]
+                step(conn) if callable(step) else conn.executescript(step)
                 conn.execute(f"PRAGMA user_version = {target}")
             if version < 1:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -275,6 +306,11 @@ class SQLiteBackend(SessionState):
         parts = [f"{c} = excluded.{c}" for c in set_new]
         parts += [f"{c} = {expr}" for c, expr in (set_sql or {}).items()]
         return f"ON CONFLICT ({', '.join(conflict_columns)}) DO UPDATE SET " + ", ".join(parts)
+
+    @staticmethod
+    def upsert_value(column: str) -> str:
+        """Inside upsert_clause set_sql: the value the INSERT tried to write."""
+        return f"excluded.{column}"
 
     # queries
     def execute_query(self, query: str, params: Sequence = None, fetch: bool = False):

@@ -1115,7 +1115,16 @@ class FeePaymentDialog(BaseDialog):
                     pass
 
                 self.result = True
-                messagebox.showinfo("Success", message)
+                editing = bool(getattr(self, 'payment', None) and self.payment.get('fee_id'))
+                if not editing and messagebox.askyesno("Payment recorded", f"{message}\n\nPrint the receipt now?",
+                                                       parent=self.dialog):
+                    try:
+                        from utils.receipt_pdf import generate_receipt, open_file
+                        open_file(generate_receipt(fee_payment.fee_id))
+                    except Exception as e:
+                        messagebox.showerror("Receipt", f"The receipt could not be created:\n{e}", parent=self.dialog)
+                elif editing:
+                    messagebox.showinfo("Success", message)
                 self.dialog.destroy()
             else:
                 messagebox.showerror("Error", message)

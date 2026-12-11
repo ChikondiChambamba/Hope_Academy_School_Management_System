@@ -94,6 +94,27 @@ CREATE TABLE student_fees (
     INDEX idx_receipt (receipt_number)
 );
 
+-- Payments that were voided (cancelled). They are moved here, with the reason and
+-- who voided them, so every total over student_fees stays correct and the receipt
+-- number is never lost.
+CREATE TABLE voided_payments (
+    void_id INT PRIMARY KEY AUTO_INCREMENT,
+    fee_id INT NOT NULL,
+    student_id INT NOT NULL,
+    fee_type_id INT NOT NULL,
+    amount_paid DECIMAL(10,2) NOT NULL,
+    payment_date DATE NOT NULL,
+    payment_method VARCHAR(30),
+    receipt_number VARCHAR(50),
+    description TEXT,
+    recorded_at TIMESTAMP NULL,
+    void_reason TEXT NOT NULL,
+    voided_by VARCHAR(100),
+    voided_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_voided_student (student_id),
+    INDEX idx_voided_receipt (receipt_number)
+);
+
 -- Receipt Sequence Table: provides an atomic per-day sequence for receipt numbers
 CREATE TABLE receipt_sequence (
     seq_date VARCHAR(8) PRIMARY KEY,
@@ -509,6 +530,7 @@ CREATE TABLE IF NOT EXISTS teacher_salary_monthly (
     gross_salary DECIMAL(12,2) NOT NULL DEFAULT 0,
     net_salary DECIMAL(12,2) NOT NULL DEFAULT 0,
     is_paid TINYINT(1) NOT NULL DEFAULT 0,
+    expense_id INT NULL,                          -- the Salaries expense recorded when paid
     generated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uq_teacher_month (teacher_id, payroll_month),
     INDEX idx_salary_month (payroll_month),

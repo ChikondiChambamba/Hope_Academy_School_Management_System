@@ -56,7 +56,10 @@ class FeePayment:
         is_valid, message = self.validate()
         if not is_valid:
             return False, message
-        
+        closed = self.closed_period_message(self.fee_type_id, new_payment=True)
+        if closed:
+            return False, closed
+
         # Attempt insert with retries to handle rare receipt-number collisions
         attempts = 0
         max_attempts = 5
@@ -86,10 +89,9 @@ class FeePayment:
 
                 self.fee_id = db.execute_query(query, params)
                 
-                # Log the payment action
-                log_payment_action('CREATE', self.fee_id, 
-                                 f'Payment of {self.amount_paid} recorded for student {self.student_id}',
-                                 {'receipt_number': self.receipt_number, 'method': self.payment_method})
+                log_payment_action('PAYMENT_RECORDED', self.fee_id, self.student_id, self.amount_paid,
+                                   {'receipt_number': self.receipt_number, 'method': self.payment_method,
+                                    'fee_type_id': self.fee_type_id})
 
                 # No automatic exemptions here. An earlier rule exempted the pupil from every
                 # other fee named "tuition" in the academic year whenever one was paid, which
@@ -101,7 +103,9 @@ class FeePayment:
             except Exception as e:
                 msg = str(e)
                 # If the error is a duplicate-receipt collision, regenerate and retry
-                if 'Duplicate entry' in msg and 'receipt_number' in msg and attempts < max_attempts - 1:
+                # (MySQL: "Duplicate entry ... receipt_number"; SQLite: "UNIQUE constraint failed: ...receipt_number")
+                duplicate = 'Duplicate entry' in msg or 'UNIQUE constraint failed' in msg
+                if duplicate and 'receipt_number' in msg and attempts < max_attempts - 1:
                     attempts += 1
                     # create a new receipt and try again
                     self.receipt_number = self.generate_receipt_number()
@@ -109,7 +113,7 @@ class FeePayment:
                 
                 # Log the failed action
                 from utils.audit_logger import log_payment_action
-                log_payment_action('CREATE', 0, f'Payment failed: {msg}', None, 'FAILED')
+                log_payment_action('PAYMENT_RECORDED', 0, self.student_id, self.amount_paid, None, msg)
                 
                 return False, f"Database error: {msg}"
 
@@ -124,8 +128,16 @@ class FeePayment:
         is_valid, message = self.validate()
         if not is_valid:
             return False, message
+        ok, message = self.check_changeable(self.fee_id)        # the payment as it stands
+        if not ok:
+            return False, message
+        closed = self.closed_period_message(self.fee_type_id, new_payment=True)   # where it would move
+        if closed:
+            return False, closed
 
         try:
+            before = (db.execute_query("SELECT amount_paid, fee_type_id, payment_date FROM student_fees WHERE fee_id = %s",
+                                       (self.fee_id,), fetch=True) or [{}])[0]
             query = """
                 UPDATE student_fees SET
                   student_id = %s,
@@ -133,7 +145,7 @@ class FeePayment:
                   amount_paid = %s,
                   payment_date = %s,
                   payment_method = %s,
-                  receipt_number = %s,
+                  receipt_number = COALESCE(%s, receipt_number),
                   description = %s
                 WHERE fee_id = %s
             """
@@ -143,14 +155,125 @@ class FeePayment:
                 self.amount_paid,
                 self.payment_date,
                 self.payment_method,
-                self.receipt_number,
+                self.receipt_number or None,      # never blank out an issued receipt number
                 self.description,
                 self.fee_id
             )
             db.execute_query(query, params)
+            from utils.audit_logger import log_payment_action
+            log_payment_action('PAYMENT_UPDATED', self.fee_id, self.student_id, self.amount_paid,
+                               {'before_amount': float(before.get('amount_paid') or 0),
+                                'before_fee_type_id': before.get('fee_type_id'),
+                                'before_date': str(before.get('payment_date') or '')})
             return True, "Payment updated successfully"
         except Exception as e:
             return False, f"Database error: {str(e)}"
+
+    # --- closed terms and voiding -------------------------------------------------
+
+    @staticmethod
+    def period_is_closed(academic_year: str, term: str) -> bool:
+        """True for a term before the current one (it has been rolled over)."""
+        current_year = (config.Config.CURRENT_ACADEMIC_YEAR or '').strip()
+        year = (academic_year or '').strip()
+        if not year or not current_year:
+            return False
+        if year != current_year:
+            return year < current_year          # e.g. "2024-2025" < "2025-2026"
+        terms = list(config.Config.TERMS)
+        term = config.Config.normalize_term_name(term)
+        current_term = config.Config.normalize_term_name(config.Config.CURRENT_TERM)
+        if term not in terms or current_term not in terms:
+            return False
+        return terms.index(term) < terms.index(current_term)
+
+    @classmethod
+    def closed_period_message(cls, fee_type_id, new_payment: bool = False) -> Optional[str]:
+        """Why a payment against this fee type may not be recorded or changed, or None."""
+        fee = FeeType.get_by_id(int(fee_type_id)) if fee_type_id else None
+        if not fee or not cls.period_is_closed(fee.academic_year, fee.term):
+            return None
+        current = f"{config.Config.CURRENT_TERM} {config.Config.CURRENT_ACADEMIC_YEAR}"
+        if new_payment:
+            return (f"'{fee.fee_name}' belongs to {fee.term} {fee.academic_year}, which is closed. "
+                    f"Record money for an earlier term against '{FeeType.CARRIED_FORWARD_FEE_NAME}' "
+                    f"in {current}.")
+        return (f"This payment belongs to {fee.term} {fee.academic_year}, which has been closed: its balances "
+                f"were carried into later terms. Changing it now would make those balances wrong. "
+                f"Record a correction in {current} instead.")
+
+    @classmethod
+    def check_changeable(cls, fee_id) -> tuple[bool, str]:
+        """A payment can be edited or voided only while its term is still open."""
+        rows = db.execute_query("SELECT fee_type_id FROM student_fees WHERE fee_id = %s", (fee_id,), fetch=True)
+        if not rows:
+            return False, "Payment not found"
+        closed = cls.closed_period_message(rows[0]['fee_type_id'])
+        return (False, closed) if closed else (True, "")
+
+    @staticmethod
+    def _ensure_void_table() -> None:
+        """Older MySQL databases: create voided_payments (SQLite files are upgraded on open)."""
+        if db.manages_schema or not db.once('schema.voided_payments'):
+            return
+        db.execute_query("""
+            CREATE TABLE IF NOT EXISTS voided_payments (
+                void_id INT PRIMARY KEY AUTO_INCREMENT,
+                fee_id INT NOT NULL,
+                student_id INT NOT NULL,
+                fee_type_id INT NOT NULL,
+                amount_paid DECIMAL(10,2) NOT NULL,
+                payment_date DATE NOT NULL,
+                payment_method VARCHAR(30),
+                receipt_number VARCHAR(50),
+                description TEXT,
+                recorded_at TIMESTAMP NULL,
+                void_reason TEXT NOT NULL,
+                voided_by VARCHAR(100),
+                voided_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_voided_student (student_id),
+                INDEX idx_voided_receipt (receipt_number)
+            )
+        """)
+
+    @classmethod
+    def void(cls, fee_id, reason: str, voided_by: str = None) -> tuple[bool, str]:
+        """Cancel a payment: it leaves every total but is kept, with the reason, in voided_payments."""
+        reason = (reason or '').strip()
+        if len(reason) < 3:
+            return False, "Please give a reason for voiding this payment."
+        ok, message = cls.check_changeable(fee_id)
+        if not ok:
+            return False, message
+        cls._ensure_void_table()
+        row = db.execute_query("SELECT * FROM student_fees WHERE fee_id = %s", (fee_id,), fetch=True)[0]
+        voided_by = voided_by or getattr(config.Config, 'CURRENT_USER', None) or 'Administrator'
+        with db.transaction() as conn:
+            db.execute_query_in_transaction(conn, """
+                INSERT INTO voided_payments (fee_id, student_id, fee_type_id, amount_paid, payment_date,
+                    payment_method, receipt_number, description, recorded_at, void_reason, voided_by)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """, (row['fee_id'], row['student_id'], row['fee_type_id'], row['amount_paid'], row['payment_date'],
+                  row.get('payment_method'), row.get('receipt_number'), row.get('description'),
+                  row.get('created_at'), reason, voided_by))
+            db.execute_query_in_transaction(conn, "DELETE FROM student_fees WHERE fee_id = %s", (fee_id,))
+        from utils.audit_logger import log_payment_action
+        log_payment_action('PAYMENT_VOIDED', fee_id, row['student_id'], float(row['amount_paid']),
+                           {'receipt_number': row.get('receipt_number'), 'reason': reason, 'voided_by': voided_by})
+        return True, f"Payment {row.get('receipt_number') or fee_id} has been voided."
+
+    @classmethod
+    def get_voided(cls, limit: int = 500) -> List[Dict[str, Any]]:
+        cls._ensure_void_table()
+        return db.execute_query(f"""
+            SELECT v.*, CONCAT(s.first_name, ' ', s.last_name) AS student_name, s.student_code,
+                   ft.fee_name, ft.term, ft.academic_year
+            FROM voided_payments v
+            LEFT JOIN students s ON s.student_id = v.student_id
+            LEFT JOIN fee_types ft ON ft.fee_type_id = v.fee_type_id
+            ORDER BY v.voided_at DESC, v.void_id DESC
+            LIMIT {int(limit)}
+        """, fetch=True) or []
     
     def generate_receipt_number(self) -> str:
         """Generate unique receipt number"""

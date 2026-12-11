@@ -81,6 +81,25 @@ CREATE INDEX idx_student_fees_student_fee_type ON student_fees (student_id, fee_
 CREATE INDEX idx_student_fees_fee_type ON student_fees (fee_type_id);
 CREATE INDEX idx_student_fees_payment_date ON student_fees (payment_date);
 
+-- Voided (cancelled) payments, moved out of student_fees with the reason.
+CREATE TABLE voided_payments (
+    void_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fee_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    fee_type_id INTEGER NOT NULL,
+    amount_paid DECIMAL(10,2) NOT NULL,
+    payment_date DATE NOT NULL,
+    payment_method TEXT,
+    receipt_number TEXT COLLATE NOCASE,
+    description TEXT,
+    recorded_at TIMESTAMP,
+    void_reason TEXT NOT NULL,
+    voided_by TEXT,
+    voided_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX idx_voided_student ON voided_payments (student_id);
+CREATE INDEX idx_voided_receipt ON voided_payments (receipt_number);
+
 CREATE TABLE receipt_sequence (
     seq_date TEXT PRIMARY KEY,
     seq INTEGER NOT NULL DEFAULT 0,
@@ -212,6 +231,7 @@ CREATE TABLE teacher_salary_monthly (
     gross_salary DECIMAL(12,2) NOT NULL DEFAULT 0,
     net_salary DECIMAL(12,2) NOT NULL DEFAULT 0,
     is_paid BOOLEAN NOT NULL DEFAULT 0,
+    expense_id INTEGER,                            -- the Salaries expense recorded when paid
     generated_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
     UNIQUE (teacher_id, payroll_month)
 );

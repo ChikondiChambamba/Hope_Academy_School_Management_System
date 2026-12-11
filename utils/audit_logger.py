@@ -25,6 +25,10 @@ class AuditAction(Enum):
     # Finance actions
     PAYMENT_RECORDED = "PAYMENT_RECORDED"
     PAYMENT_DELETED = "PAYMENT_DELETED"
+    PAYMENT_UPDATED = "PAYMENT_UPDATED"
+    PAYMENT_VOIDED = "PAYMENT_VOIDED"
+    SALARY_PAID = "SALARY_PAID"
+    SALARY_UNPAID = "SALARY_UNPAID"
     EXPENSE_RECORDED = "EXPENSE_RECORDED"
     EXPENSE_DELETED = "EXPENSE_DELETED"
     FEE_TYPE_CREATED = "FEE_TYPE_CREATED"
@@ -113,10 +117,14 @@ class AuditLogger:
             if not user:
                 user = getattr(config.Config, 'CURRENT_USER', 'System')
             
+            # Callers pass an AuditAction or its name; both are accepted (a plain string
+            # used to fail on .value, and the failure was swallowed, losing the record).
+            action_name = action.value if isinstance(action, AuditAction) else str(action)
+
             # Build audit record
             audit_record = {
-                'timestamp': datetime.now().isoformat(),
-                'action': action.value,
+                'timestamp': datetime.now().isoformat(sep=' ', timespec='seconds'),
+                'action': action_name,
                 'user': user,
                 'entity_type': entity_type,
                 'entity_id': entity_id,
@@ -148,7 +156,7 @@ class AuditLogger:
             db.execute_query(query, params)
             
             # Also log to file
-            log_message = f"[{action.value}] User: {user}, Entity: {entity_type} (ID: {entity_id}), Status: {status}"
+            log_message = f"[{action_name}] User: {user}, Entity: {entity_type} (ID: {entity_id}), Status: {status}"
             if error_message:
                 log_message += f", Error: {error_message}"
             
@@ -241,6 +249,15 @@ class AuditLogger:
 
 # Global audit logger instance
 audit_logger = AuditLogger()
+
+
+def log_action_safely(action, entity_type: str, entity_id, details: Optional[Dict] = None) -> bool:
+    """Record an audit entry; never raises (auditing must not block the action)."""
+    try:
+        return audit_logger.log_action(action=action, entity_type=entity_type, entity_id=entity_id,
+                                       details=details)
+    except Exception:
+        return False
 
 
 def log_student_action(

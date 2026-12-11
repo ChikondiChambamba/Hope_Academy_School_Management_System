@@ -67,6 +67,13 @@ def ensure_fee_rule_columns():
     return "ensured fee_types.new_students_only (registration/uniform fees flagged once)"
 
 
+def ensure_payment_controls():
+    from models.finance import FeePayment, FinancialManager
+    FeePayment._ensure_void_table()
+    FinancialManager._ensure_salary_monthly_table()
+    return "ensured voided_payments table and teacher_salary_monthly.expense_id"
+
+
 def ensure_expense_terms():
     from models.finance import Expense
     Expense.ensure_term_columns()
@@ -88,6 +95,7 @@ MIGRATIONS = [
     add_index("fee_types", "idx_fee_types_year_term", "academic_year, term"),
     ensure_expense_terms,
     ensure_fee_rule_columns,
+    ensure_payment_controls,
     normalize_fee_type_terms,
     widen_payment_methods,
     # Rollovers from the last term open the next academic year; record both years.

@@ -116,6 +116,10 @@ class DatabaseConnection:
         """Dialect-correct "insert, or update the existing row" clause (see backends)."""
         return self.backend.upsert_clause(conflict_columns, set_new, set_sql)
 
+    def upsert_value(self, column: str) -> str:
+        """Inside upsert_clause set_sql: the value the INSERT tried to write."""
+        return self.backend.upsert_value(column)
+
     # maintenance
     def integrity_ok(self) -> bool:
         return self.backend.integrity_ok()
