@@ -31,35 +31,9 @@ class DashboardTab:
         
     def setup_ui(self):
         """Setup dashboard UI"""
-        # Main container with scrollbar
-        main_container = ttk.Frame(self.frame)
-        main_container.pack(fill='both', expand=True)
-        
-        canvas = tk.Canvas(main_container)
-        scrollbar = ttk.Scrollbar(main_container, orient='vertical', command=canvas.yview)
-        self.scrollable_frame = ttk.Frame(canvas)
-        
-        self.scrollable_frame.bind(
-            "<Configure>",
-            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
-        )
-        
-        # Create window and ensure it always matches canvas width so cards fill available space
-        self._dashboard_window = canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
-        canvas.configure(yscrollcommand=scrollbar.set)
+        # The main window puts this page in a scrollable area.
+        self.scrollable_frame = self.frame
 
-        # When canvas resizes, update inner window width to match so content stretches
-        def _on_canvas_config(event):
-            try:
-                canvas.itemconfigure(self._dashboard_window, width=event.width)
-            except Exception:
-                pass
-
-        canvas.bind('<Configure>', _on_canvas_config)
-        
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-        
         # Title
         title_frame = ttk.Frame(self.scrollable_frame)
         title_frame.pack(fill='x', pady=20)

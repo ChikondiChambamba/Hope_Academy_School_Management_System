@@ -1664,34 +1664,11 @@ class PreferencesDialog(BaseDialog):
     
     def setup_ui(self):
         """Setup preferences UI"""
-        container = ttk.Frame(self.main_frame)
-        container.pack(fill='both', expand=True)
-
-        canvas = tk.Canvas(container, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(container, orient='vertical', command=canvas.yview)
-        canvas.configure(yscrollcommand=scrollbar.set)
-
-        scrollbar.pack(side='right', fill='y')
-        canvas.pack(side='left', fill='both', expand=True)
-
-        content_frame = ttk.Frame(canvas, padding=(0, 0, 12, 0))
-        canvas_window = canvas.create_window((0, 0), window=content_frame, anchor='nw')
-
-        def _update_scroll_region(event=None):
-            canvas.configure(scrollregion=canvas.bbox('all'))
-
-        def _sync_canvas_width(event):
-            canvas.itemconfigure(canvas_window, width=event.width)
-
-        content_frame.bind('<Configure>', _update_scroll_region)
-        canvas.bind('<Configure>', _sync_canvas_width)
-
-        def _on_mousewheel(event):
-            if canvas.winfo_exists():
-                canvas.yview_scroll(int(-1 * (event.delta / 120)), 'units')
-
-        canvas.bind_all('<MouseWheel>', _on_mousewheel)
-        self.dialog.bind('<Destroy>', lambda e: canvas.unbind_all('<MouseWheel>'))
+        from UI.scrollable import ScrollableFrame
+        area = ScrollableFrame(self.main_frame)
+        area.pack(fill='both', expand=True)
+        content_frame = ttk.Frame(area.inner, padding=(0, 0, 12, 0))
+        content_frame.pack(fill='both', expand=True)
 
         # Data storage
         db_frame = ttk.LabelFrame(content_frame, text="Data Storage", padding="10")

@@ -380,10 +380,16 @@ class MainWindow:
         self.root.update_idletasks()
         try:
             TabClass = self._tab_class(name)
+            host = page
+            if name != 'Finance':          # Finance scrolls each of its own sub-tabs
+                from UI.scrollable import ScrollableFrame
+                area = ScrollableFrame(page)
+                area.pack(fill='both', expand=True)
+                host = area.inner
             if name == 'Dashboard':
-                tab = TabClass(page, role=getattr(config.Config, 'CURRENT_USER_ROLE', ''))
+                tab = TabClass(host, role=getattr(config.Config, 'CURRENT_USER_ROLE', ''))
             else:
-                tab = TabClass(page)
+                tab = TabClass(host)
             tab.frame.pack(fill='both', expand=True)
         except Exception as e:
             import logging

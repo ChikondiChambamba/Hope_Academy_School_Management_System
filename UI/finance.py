@@ -25,24 +25,22 @@ class FinanceTab:
         self.notebook = ttk.Notebook(self.frame)
         self.notebook.pack(fill='both', expand=True, padx=10, pady=10)
         
-        # Create tabs
-        self.fee_payments_frame = ttk.Frame(self.notebook)
-        self.student_balances_frame = ttk.Frame(self.notebook)
-        self.expenses_frame = ttk.Frame(self.notebook)
-        self.financial_summary_frame = ttk.Frame(self.notebook)
-        self.staff_salaries_frame = ttk.Frame(self.notebook)
-        self.term_rollover_frame = ttk.Frame(self.notebook)
-        
-        self.notebook.add(self.fee_payments_frame, text="Fee Payments")
-        self.notebook.add(self.student_balances_frame, text="Student Balances")
-        self.notebook.add(self.term_rollover_frame, text="Term Rollover")
-        self.notebook.add(self.expenses_frame, text="Expenses")
-        self.notebook.add(self.financial_summary_frame, text="Financial Summary")
-        self.notebook.add(self.staff_salaries_frame, text="Staff Salaries")
-        # Management tab for fee types and expense categories
-        self.manage_types_frame = ttk.Frame(self.notebook)
-        self.notebook.add(self.manage_types_frame, text="Manage Types")
-        
+        # Create tabs. Each is a scrollable area so nothing is cut off on small screens.
+        from UI.scrollable import ScrollableFrame
+        tabs = [
+            ("fee_payments_frame", "Fee Payments"),
+            ("student_balances_frame", "Student Balances"),
+            ("term_rollover_frame", "Term Rollover"),
+            ("expenses_frame", "Expenses"),
+            ("financial_summary_frame", "Financial Summary"),
+            ("staff_salaries_frame", "Staff Salaries"),
+            ("manage_types_frame", "Manage Types"),   # fee types and expense categories
+        ]
+        for attribute, title in tabs:
+            area = ScrollableFrame(self.notebook)
+            self.notebook.add(area, text=title)
+            setattr(self, attribute, area.inner)
+
         # Setup each tab
         self.setup_fee_payments_tab()
         self.setup_student_balances_tab()
@@ -1033,37 +1031,7 @@ class FinanceTab:
         ).pack(side='right', padx=4)
         ttk.Label(header_frame, text="Term:").pack(side='right', padx=(10, 4))
 
-        scroll_container = ttk.Frame(self.financial_summary_frame)
-        scroll_container.pack(fill='both', expand=True)
-
-        summary_canvas = tk.Canvas(scroll_container, highlightthickness=0)
-        page_scrollbar = ttk.Scrollbar(scroll_container, orient='vertical', command=summary_canvas.yview)
-        summary_canvas.configure(yscrollcommand=page_scrollbar.set)
-        summary_canvas.pack(side='left', fill='both', expand=True)
-        page_scrollbar.pack(side='right', fill='y')
-
-        content_frame = ttk.Frame(summary_canvas)
-        content_window = summary_canvas.create_window((0, 0), window=content_frame, anchor='nw')
-
-        def _update_scroll_region(event=None):
-            summary_canvas.configure(scrollregion=summary_canvas.bbox('all'))
-
-        def _resize_content(event):
-            summary_canvas.itemconfigure(content_window, width=event.width)
-
-        def _on_mousewheel(event):
-            summary_canvas.yview_scroll(int(-1 * (event.delta / 120)), 'units')
-
-        def _bind_mousewheel(event=None):
-            summary_canvas.bind_all('<MouseWheel>', _on_mousewheel)
-
-        def _unbind_mousewheel(event=None):
-            summary_canvas.unbind_all('<MouseWheel>')
-
-        content_frame.bind('<Configure>', _update_scroll_region)
-        summary_canvas.bind('<Configure>', _resize_content)
-        summary_canvas.bind('<Enter>', _bind_mousewheel)
-        summary_canvas.bind('<Leave>', _unbind_mousewheel)
+        content_frame = self.financial_summary_frame
 
         # Summary cards
         summary_frame = ttk.Frame(content_frame)
@@ -1207,14 +1175,16 @@ class FinanceTab:
         self.total_salary_only_var = tk.StringVar(value="---")
         self.total_salary_with_allowances_var = tk.StringVar(value="---")
         self.total_salary_net_var = tk.StringVar(value="---")
-        ttk.Label(top_frame, text="Salaries Only:").pack(side='left', padx=(20, 5))
-        ttk.Label(top_frame, textvariable=self.total_salary_only_var, font=('Arial', 10, 'bold')).pack(side='left', padx=5)
-        ttk.Label(top_frame, text="Salaries + Allowances:").pack(side='left', padx=(20, 5))
-        ttk.Label(top_frame, textvariable=self.total_salary_with_allowances_var, font=('Arial', 10, 'bold')).pack(side='left', padx=5)
-        ttk.Label(top_frame, text="Net Payable:").pack(side='left', padx=(20, 5))
-        ttk.Label(top_frame, textvariable=self.total_salary_net_var, font=('Arial', 10, 'bold')).pack(side='left', padx=5)
+        ttk.Button(top_frame, text="Refresh", command=self.load_staff_salaries).pack(side='left', padx=(15, 5))
 
-        ttk.Button(top_frame, text="Refresh", command=self.load_staff_salaries).pack(side='right', padx=5)
+        # Totals on their own line so the filter bar fits small screens
+        totals_frame = ttk.Frame(self.staff_salaries_frame)
+        totals_frame.pack(fill='x', padx=10, pady=(0, 5))
+        for caption, var in (("Salaries Only:", self.total_salary_only_var),
+                             ("Salaries + Allowances:", self.total_salary_with_allowances_var),
+                             ("Net Payable:", self.total_salary_net_var)):
+            ttk.Label(totals_frame, text=caption).pack(side='left', padx=(5, 5))
+            ttk.Label(totals_frame, textvariable=var, font=('Arial', 10, 'bold')).pack(side='left', padx=(0, 20))
         
         # Left frame: Teacher salary info
         left_frame = ttk.Frame(self.staff_salaries_frame)
