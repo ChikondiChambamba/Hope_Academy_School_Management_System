@@ -80,6 +80,17 @@ def ensure_expense_terms():
     return "ensured expenses academic_year/term columns and index"
 
 
+def move_to_fee_term_basis():
+    from models.finance import FinancialManager
+    from models.finance_term_basis import ensure_fee_term_basis_mysql
+    FinancialManager._ensure_term_rollover_tables()
+    result = ensure_fee_term_basis_mysql()
+    if not result:
+        return "carried-forward balances already use the fee-term rule"
+    return (f"moved carried-forward balances to the fee-term rule: {result['rows_changed']} rows, "
+            f"{result['total_adjustment']:,.2f} added (kept in student_term_fee_rollovers.prepaid_adjustment)")
+
+
 def normalize_fee_type_terms():
     from models.finance import FeeType
     FeeType.ensure_term_labels()
@@ -97,6 +108,7 @@ MIGRATIONS = [
     ensure_fee_rule_columns,
     ensure_payment_controls,
     normalize_fee_type_terms,
+    move_to_fee_term_basis,
     widen_payment_methods,
     # Rollovers from the last term open the next academic year; record both years.
     add_column("term_rollover_runs", "to_academic_year", "VARCHAR(32) NULL AFTER to_term"),

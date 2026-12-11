@@ -11,6 +11,8 @@ from reportlab.lib.units import inch, cm
 import config
 from database.connection import db
 from utils.helpers import format_currency, parse_currency
+from reports import data as report_data
+from reports.generators.common import letterhead, generate_table_report
 
 def generate_fee_collection_report(filename, start_date=None, end_date=None):
     """Generate fee collection report"""
@@ -29,31 +31,13 @@ def generate_fee_collection_report(filename, start_date=None, end_date=None):
         bottomMargin=72
     )
     
-    # Get data
-    query = """
-        SELECT 
-            sf.payment_date,
-            s.student_code,
-            CONCAT(s.first_name, ' ', s.last_name) as student_name,
-            s.class,
-            ft.fee_name,
-            sf.amount_paid,
-            sf.payment_method,
-            sf.receipt_number
-        FROM student_fees sf
-        JOIN students s ON sf.student_id = s.student_id
-        JOIN fee_types ft ON sf.fee_type_id = ft.fee_type_id
-        WHERE sf.payment_date BETWEEN %s AND %s
-        ORDER BY sf.payment_date DESC
-    """
-    
-    data = db.execute_query(query, (start_date, end_date), fetch=True)
+    data = report_data.fee_collection(start_date, end_date)
     
     # Calculate total
     total_amount = sum(row['amount_paid'] for row in data) if data else 0
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title
@@ -176,28 +160,13 @@ def generate_expense_report(filename, start_date=None, end_date=None, academic_y
             for expense in Expense.get_term_expenses(academic_year, term)
         ]
     else:
-        query = """
-            SELECT
-                e.expense_date,
-                e.description,
-                e.category,
-                e.amount,
-                e.payment_method,
-                e.receipt_number,
-                i.item_name
-            FROM expenses e
-            LEFT JOIN inventory_items i ON e.item_id = i.item_id
-            WHERE e.expense_date BETWEEN %s AND %s
-            ORDER BY e.expense_date DESC
-        """
-
-        data = db.execute_query(query, (start_date, end_date), fetch=True)
+        data = report_data.expenses_between(start_date, end_date)
     
     # Calculate totals
     total_amount = sum(row['amount'] for row in data) if data else 0
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title
@@ -307,7 +276,7 @@ def generate_financial_summary_report(filename, academic_year=None, term=None):
     net_balance = float(summary.get('net_balance') or 0)
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title
@@ -411,132 +380,27 @@ def generate_financial_summary_report(filename, academic_year=None, term=None):
     doc.build(story)
 
 def generate_salary_report(filename, year_month=None):
-    """Generate salary report"""
-    if not year_month:
-        year_month = date.today().strftime('%Y-%m')
-    try:
-        start_date = datetime.strptime(f"{year_month}-01", "%Y-%m-%d").date()
-    except Exception:
-        start_date = date.today().replace(day=1)
-        year_month = start_date.strftime('%Y-%m')
-    if start_date.month == 12:
-        end_exclusive = date(start_date.year + 1, 1, 1)
-    else:
-        end_exclusive = date(start_date.year, start_date.month + 1, 1)
+    """Salary report for a month, from the saved payroll (same figures as Staff Salaries)."""
+    rows = report_data.salary(year_month)
+    month = rows[0]["payroll_month"] if rows else report_data.month_bounds(year_month)[0].strftime("%Y-%m")
+    money = lambda v: format_currency(float(v or 0))
+    totals = {
+        "Staff on payroll:": str(len(rows)),
+        "Salaries only:": money(sum(r["base_salary"] for r in rows)),
+        "Salaries + allowances (gross):": money(sum(r["gross_salary"] for r in rows)),
+        "Advances deducted:": money(sum(r["total_advances"] for r in rows)),
+        "Net salary payable:": money(sum(r["net_salary"] for r in rows)),
+        "Paid / unpaid staff:": f"{sum(r['status'] == 'Paid' for r in rows)} / {sum(r['status'] != 'Paid' for r in rows)}",
+    }
+    generate_table_report(
+        filename, "Salary Report",
+        [("teacher_code", "Code", 0.8, None), ("teacher_name", "Teacher", 2.2, None),
+         ("base_salary", "Base", 1.1, money), ("allowance", "Allowance", 1.1, money),
+         ("gross_salary", "Gross", 1.1, money), ("total_advances", "Advances", 1.1, money),
+         ("net_salary", "Net", 1.1, money), ("status", "Status", 0.8, None)],
+        rows, subtitle_lines=[f"Payroll month: {month}"], totals=totals, wide=True,
+        empty_message="No staff on the payroll for this month.")
 
-    doc = SimpleDocTemplate(
-        filename,
-        pagesize=letter,
-        rightMargin=72,
-        leftMargin=72,
-        topMargin=72,
-        bottomMargin=72
-    )
-
-    query = """
-        SELECT
-            t.teacher_code,
-            CONCAT(t.first_name, ' ', t.last_name) AS teacher_name,
-            COALESCE(t.salary_amount, 0) AS base_salary,
-            COALESCE(t.allowance_amount, 0) AS allowance,
-            COALESCE(SUM(CASE
-                WHEN tsa.status IN ('Approved', 'Deducted')
-                 AND tsa.advance_date >= %s
-                 AND tsa.advance_date < %s
-                THEN tsa.advance_amount
-                ELSE 0
-            END), 0) AS total_advances
-        FROM teachers t
-        LEFT JOIN teacher_salary_advances tsa ON tsa.teacher_id = t.teacher_id
-        WHERE t.is_active = 1
-        GROUP BY t.teacher_id, t.teacher_code, t.first_name, t.last_name, t.salary_amount, t.allowance_amount
-        ORDER BY t.last_name, t.first_name
-    """
-    data = db.execute_query(query, (start_date, end_exclusive), fetch=True) or []
-
-    total_salary_only = 0.0
-    total_salary_with_allowance = 0.0
-    total_advances = 0.0
-    total_net_salary = 0.0
-
-    for row in data:
-        salary = float(row.get('base_salary') or 0)
-        allowance = float(row.get('allowance') or 0)
-        advances = float(row.get('total_advances') or 0)
-        total_salary_only += salary
-        total_salary_with_allowance += salary + allowance
-        total_advances += advances
-        total_net_salary += (salary + allowance - advances)
-
-    story = []
-    styles = getSampleStyleSheet()
-    title_style = ParagraphStyle(
-        'CustomTitle',
-        parent=styles['Heading1'],
-        fontSize=16,
-        spaceAfter=30,
-        alignment=1
-    )
-
-    story.append(Paragraph("SALARY REPORT", title_style))
-    story.append(Paragraph(f"Payroll Month: {year_month}", styles['Normal']))
-    story.append(Paragraph(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}", styles['Normal']))
-    story.append(Spacer(1, 20))
-
-    summary_data = [
-        ['Total Active Staff:', len(data)],
-        ['Salaries Only:', format_currency(total_salary_only)],
-        ['Salaries + Allowances:', format_currency(total_salary_with_allowance)],
-        ['Total Advances (Approved/Deducted):', format_currency(total_advances)],
-        ['Net Salary Payable:', format_currency(total_net_salary)]
-    ]
-    summary_table = Table(summary_data, colWidths=[3.0*inch, 2.0*inch])
-    summary_table.setStyle(TableStyle([
-        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-        ('FONTNAME', (0, 0), (0, -1), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 10),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-        ('TOPPADDING', (0, 0), (-1, -1), 6),
-        ('GRID', (0, 0), (-1, -1), 1, colors.black)
-    ]))
-    story.append(summary_table)
-    story.append(Spacer(1, 20))
-
-    if data:
-        table_data = [['Code', 'Teacher', 'Base Salary', 'Allowance', 'Advances', 'Net Salary']]
-        for row in data:
-            salary = float(row.get('base_salary') or 0)
-            allowance = float(row.get('allowance') or 0)
-            advances = float(row.get('total_advances') or 0)
-            net_salary = (salary + allowance) - advances
-            table_data.append([
-                row.get('teacher_code') or '',
-                row.get('teacher_name') or '',
-                format_currency(salary),
-                format_currency(allowance),
-                format_currency(advances),
-                format_currency(net_salary)
-            ])
-
-        table = Table(table_data, colWidths=[0.8*inch, 1.8*inch, 1.0*inch, 0.9*inch, 0.9*inch, 1.0*inch])
-        table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.grey),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0, 0), (-1, -1), 8),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-            ('TOPPADDING', (0, 0), (-1, -1), 6),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black)
-        ]))
-        for i in range(1, len(table_data)):
-            if i % 2 == 0:
-                table.setStyle(TableStyle([('BACKGROUND', (0, i), (-1, i), colors.lightgrey)]))
-        story.append(table)
-    else:
-        story.append(Paragraph("No active teachers found.", styles['Normal']))
-
-    doc.build(story)
 
 def _resolve_fee_type_ids(academic_year, fee_type_filter):
     """Resolve fee filter string to ids; None means all fee types."""
@@ -743,7 +607,7 @@ def generate_student_fees_report(filename, class_filter="All", balance_filter="A
     term = report.get('term') or term or config.Config.CURRENT_TERM
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title

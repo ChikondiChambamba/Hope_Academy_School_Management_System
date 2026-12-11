@@ -7,7 +7,7 @@ from .finance_fee_types import FeeType
 
 
 
-# (backend, year, fee type, term, term dates) -> (write generation, rows)
+# (backend, year, fee type, term) -> (write generation, rows)
 _BALANCE_CACHE: Dict[tuple, tuple] = {}
 
 
@@ -26,39 +26,35 @@ class FinanceBalanceMixin:
             return None
 
     @staticmethod
-    def _get_term_payment_allocations(academic_year: str, term: str) -> Dict[int, Dict[str, float]]:
-        """Return term payments split into carried-forward and normal fee buckets."""
-        term = config.Config.normalize_term_name(term)
-        FeeType.ensure_carried_forward_fee_type(academic_year, term)
-        start_raw, end_raw = config.Config.get_term_date_range(term)
-        start_date = FinanceBalanceMixin._parse_term_schedule_date(start_raw)
-        end_date = FinanceBalanceMixin._parse_term_schedule_date(end_raw)
+    def fee_term_filter(academic_year: str, term: str, alias: str = "ft") -> tuple:
+        """SQL selecting the fee types that belong to a term: (where_sql, params).
 
-        params: List[Any] = [academic_year]
-        filters = ["ft.academic_year = %s"]
-        if start_date:
-            filters.append("sf.payment_date >= %s")
-            params.append(start_date)
-        if end_date:
-            filters.append("sf.payment_date <= %s")
-            params.append(end_date)
-        if not start_date and not end_date:
-            aliases = config.Config.get_term_aliases(term) or [term]
-            placeholders = ", ".join(["%s"] * len(aliases))
-            filters.append(
-                f"""(
-                    ft.term IN ({placeholders})
-                    OR ft.term IS NULL
-                    OR ft.term = ''
+        A payment, fee or balance belongs to the term of the fee type it is
+        recorded against - never to the term its date happens to fall in, so
+        money paid in a holiday or in advance is still counted exactly once.
+        Fee types without a term (and years with no term-labelled fee types at
+        all) count in every term of their year, as before.
+        """
+        aliases = config.Config.get_term_aliases(term) or [term]
+        placeholders = ", ".join(["%s"] * len(aliases))
+        sql = f"""{alias}.academic_year = %s AND (
+                    {alias}.term IN ({placeholders})
+                    OR {alias}.term IS NULL
+                    OR {alias}.term = ''
                     OR NOT EXISTS (
                         SELECT 1 FROM fee_types ftx
                         WHERE ftx.academic_year = %s AND ftx.term IN ({placeholders})
                     )
                 )"""
-            )
-            params.extend(aliases)
-            params.append(academic_year)
-            params.extend(aliases)
+        return sql, [academic_year, *aliases, academic_year, *aliases]
+
+    @staticmethod
+    def _get_term_payment_allocations(academic_year: str, term: str) -> Dict[int, Dict[str, float]]:
+        """Return term payments split into carried-forward and normal fee buckets."""
+        term = config.Config.normalize_term_name(term)
+        FeeType.ensure_carried_forward_fee_type(academic_year, term)
+        where_sql, params = FinanceBalanceMixin.fee_term_filter(academic_year, term)
+        filters = [where_sql]
 
         rows = db.execute_query(
             f"""
@@ -155,7 +151,7 @@ class FinanceBalanceMixin:
         generation = getattr(db, 'write_generation', None)
         if not isinstance(generation, int):          # e.g. a test double: no caching
             return cls._compute_student_balances(academic_year, fee_type_id, term)
-        key = (id(db.backend), academic_year, fee_type_id, term, tuple(config.Config.get_term_date_range(term)))
+        key = (id(db.backend), academic_year, fee_type_id, term)
         cached = _BALANCE_CACHE.get(key)
         if cached and cached[0] == generation:
             return [dict(row) for row in cached[1]]

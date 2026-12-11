@@ -25,7 +25,7 @@ def _schema_file() -> Path:
     return bundled if bundled.exists() else Path(__file__).resolve().parent / "schema_sqlite.sql"
 
 # Bump when schema_sqlite.sql changes and add the upgrade step to _MIGRATIONS.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _MIGRATIONS: Dict[int, str] = {  # {version: SQL script upgrading version-1 -> version}
     # v2: "new pupils only" is a fee-type setting instead of a rule on the fee name.
     2: """
@@ -36,7 +36,22 @@ _MIGRATIONS: Dict[int, str] = {  # {version: SQL script upgrading version-1 -> v
     # v3: payments are voided (moved to voided_payments) instead of deleted;
     #     a paid salary links to the expense it created.
     3: lambda conn: _upgrade_to_v3(conn),
+    # v4: payments count in the term of the fee they were paid against (not by date);
+    #     saved carry-forwards are adjusted once so balances do not change.
+    4: lambda conn: _upgrade_to_v4(conn),
 }
+
+
+def _upgrade_to_v4(conn) -> None:
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(student_term_fee_rollovers)")}
+    if "prepaid_adjustment" in columns:
+        return
+    conn.execute("ALTER TABLE student_term_fee_rollovers "
+                 "ADD COLUMN prepaid_adjustment DECIMAL(12,2) NOT NULL DEFAULT 0")
+    from models.finance_term_basis import move_carried_balances_to_fee_terms
+    move_carried_balances_to_fee_terms(
+        lambda sql, params: [dict(r) for r in conn.execute(translate(sql), tuple(params)).fetchall()],
+        lambda sql, params: conn.execute(translate(sql), tuple(params)))
 
 
 

@@ -404,17 +404,10 @@ class FeePayment:
     def get_total_collected_for_term(cls, academic_year: str = None, term: str = None) -> Dict[str, Any]:
         academic_year = academic_year or config.Config.CURRENT_ACADEMIC_YEAR
         term = config.Config.normalize_term_name(term or config.Config.CURRENT_TERM)
-        start_raw, end_raw = config.Config.get_term_date_range(term)
-        start_date = datetime.strptime(start_raw, "%Y-%m-%d").date() if start_raw else None
-        end_date = datetime.strptime(end_raw, "%Y-%m-%d").date() if end_raw else None
-        params = [academic_year]
-        filters = ["ft.academic_year = %s"]
-        if start_date:
-            filters.append("sf.payment_date >= %s")
-            params.append(start_date)
-        if end_date:
-            filters.append("sf.payment_date <= %s")
-            params.append(end_date)
+        # Money paid against this term's fees, whenever it was paid.
+        from .finance_balance import FinanceBalanceMixin
+        where_sql, params = FinanceBalanceMixin.fee_term_filter(academic_year, term)
+        filters = [where_sql]
         rows = db.execute_query(
             f"""
             SELECT DATE_FORMAT(sf.payment_date, '%Y-%m') AS month,
@@ -453,8 +446,7 @@ class FeePayment:
 
     @classmethod
     def get_collected_by_fee_type_for_term(cls, academic_year: str = None, term: str = None) -> List[Dict[str, Any]]:
-        start_date, end_date = config.Config.get_term_date_bounds(term or config.Config.CURRENT_TERM)
-        return cls.get_collected_by_fee_type_for_view(academic_year, term, start_date, end_date)
+        return cls.get_collected_by_fee_type_for_view(academic_year, term)
 
     @classmethod
     def get_collected_by_fee_type_for_view(
@@ -469,12 +461,10 @@ class FeePayment:
         aliases = config.Config.get_term_aliases(term) or [term]
         alias_placeholders = ", ".join(["%s"] * len(aliases))
 
-        if start_date and end_date:
-            selected_payment_expr = "sf.payment_date BETWEEN %s AND %s"
-            params = [start_date, end_date, start_date, end_date, academic_year]
-        else:
-            selected_payment_expr = f"ft.term IN ({alias_placeholders})"
-            params = list(aliases) + list(aliases) + [academic_year]
+        # start_date/end_date are accepted for older callers but no longer used:
+        # a payment counts in the term of the fee it was paid against.
+        selected_payment_expr = f"ft.term IN ({alias_placeholders})"
+        params = list(aliases) + list(aliases) + [academic_year]
 
         return db.execute_query(
             f"""

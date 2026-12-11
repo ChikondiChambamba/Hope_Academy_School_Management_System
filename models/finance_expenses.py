@@ -45,22 +45,21 @@ class Expense:
         term = config.Config.normalize_term_name(term or config.Config.CURRENT_TERM)
         aliases = config.Config.get_term_aliases(term) or [term]
         placeholders = ", ".join(["%s"] * len(aliases))
+        # An expense belongs to the term it is recorded against, whatever its date
+        # (e.g. stationery bought in the holiday for the coming term). Only old
+        # expenses with no term recorded fall back to the configured term dates.
         start_raw, end_raw = config.Config.get_term_date_range(term)
         if start_raw and end_raw:
             return (
                 f"""(
-                    (
-                        academic_year = %s
-                        AND term IN ({placeholders})
-                        AND expense_date BETWEEN %s AND %s
-                    )
+                    (academic_year = %s AND term IN ({placeholders}))
                     OR (
                         expense_date BETWEEN %s AND %s
                         AND (academic_year IS NULL OR academic_year = '')
                         AND (term IS NULL OR term = '')
                     )
                 )""",
-                tuple([academic_year, *aliases, start_raw, end_raw, start_raw, end_raw])
+                tuple([academic_year, *aliases, start_raw, end_raw])
             )
 
         return (

@@ -161,6 +161,7 @@ CREATE TABLE student_term_fee_rollovers (
     carried_balance DECIMAL(12,2) NOT NULL DEFAULT 0.00,
     source_total_due DECIMAL(12,2) NOT NULL DEFAULT 0.00,
     source_total_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+    prepaid_adjustment DECIMAL(12,2) NOT NULL DEFAULT 0,
     computed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_student_to_term (student_id, to_academic_year, to_term),
     INDEX idx_rollover_target (to_academic_year, to_term),

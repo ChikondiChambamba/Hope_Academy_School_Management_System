@@ -137,6 +137,7 @@ CREATE TABLE student_term_fee_rollovers (
     carried_balance DECIMAL(12,2) NOT NULL DEFAULT 0,
     source_total_due DECIMAL(12,2) NOT NULL DEFAULT 0,
     source_total_paid DECIMAL(12,2) NOT NULL DEFAULT 0,
+    prepaid_adjustment DECIMAL(12,2) NOT NULL DEFAULT 0,  -- see models/finance_term_basis.py
     computed_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
     UNIQUE (student_id, to_academic_year, to_term)
 );

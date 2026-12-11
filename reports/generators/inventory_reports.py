@@ -10,6 +10,8 @@ from reportlab.lib.units import inch
 import config
 from database.connection import db
 from utils.helpers import format_currency, parse_currency
+from reports import data as report_data
+from reports.generators.common import letterhead
 
 def generate_inventory_list_report(filename, category_filter="All"):
     """Generate inventory list report"""
@@ -23,37 +25,7 @@ def generate_inventory_list_report(filename, category_filter="All"):
         bottomMargin=72
     )
     
-    # Get data
-    query = """
-        SELECT 
-            item_code,
-            item_name,
-            category,
-            quantity,
-            unit_price,
-            total_value,
-            min_quantity,
-            max_quantity,
-            location,
-            supplier,
-            last_restocked
-        FROM inventory_items
-        WHERE 1=1
-    """
-    
-    conditions = []
-    values = []
-    
-    if category_filter != 'All':
-        conditions.append("category = %s")
-        values.append(category_filter)
-    
-    if conditions:
-        query += " AND " + " AND ".join(conditions)
-    
-    query += " ORDER BY category, item_name"
-    
-    data = db.execute_query(query, values, fetch=True)
+    data = report_data.inventory_list(category_filter)
     
     # Calculate totals
     total_items = len(data)
@@ -61,7 +33,7 @@ def generate_inventory_list_report(filename, category_filter="All"):
     total_value = sum(float(row['total_value']) for row in data) if data else 0
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title
@@ -176,25 +148,7 @@ def generate_low_stock_report(filename):
         bottomMargin=72
     )
     
-    # Get data
-    query = """
-        SELECT 
-            item_code,
-            item_name,
-            category,
-            quantity,
-            min_quantity,
-            unit_price,
-            total_value,
-            (min_quantity - quantity) as reorder_quantity,
-            supplier,
-            last_restocked
-        FROM inventory_items
-        WHERE quantity < min_quantity
-        ORDER BY (min_quantity - quantity) DESC
-    """
-    
-    data = db.execute_query(query, fetch=True)
+    data = report_data.low_stock()
     
     # Calculate totals
     total_items = len(data)
@@ -203,7 +157,7 @@ def generate_low_stock_report(filename):
                            for row in data if row['unit_price']) if data else 0
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title
@@ -328,19 +282,7 @@ def generate_inventory_valuation_report(filename):
         bottomMargin=72
     )
     
-    # Get data
-    query = """
-        SELECT 
-            category,
-            COUNT(*) as item_count,
-            SUM(quantity) as total_quantity,
-            SUM(total_value) as total_value
-        FROM inventory_items
-        GROUP BY category
-        ORDER BY total_value DESC
-    """
-    
-    data = db.execute_query(query, fetch=True)
+    data = report_data.inventory_valuation()
     
     # Calculate totals
     total_categories = len(data)
@@ -349,7 +291,7 @@ def generate_inventory_valuation_report(filename):
     total_value = sum(float(row['total_value']) for row in data) if data else 0
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title

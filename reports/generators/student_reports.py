@@ -10,6 +10,8 @@ from reportlab.lib.units import inch
 import config
 from database.connection import db
 from models.student import Student
+from reports import data as report_data
+from reports.generators.common import letterhead
 
 def generate_student_list_report(filename, class_filter="All", status_filter="Active"):
     """Generate student list report"""
@@ -23,42 +25,10 @@ def generate_student_list_report(filename, class_filter="All", status_filter="Ac
         bottomMargin=72
     )
     
-    # Get data
-    query = """
-        SELECT 
-            s.student_code,
-            CONCAT(s.first_name, ' ', s.last_name) as student_name,
-            s.class,
-            s.birth_date,
-            s.parent_name,
-            s.parent_phone,
-            s.enrollment_date,
-            CASE WHEN s.is_active = 1 THEN 'Active' ELSE 'Inactive' END as status
-        FROM students s
-        WHERE 1=1
-    """
-    
-    conditions = []
-    values = []
-    
-    if status_filter == 'Active':
-        conditions.append("s.is_active = 1")
-    elif status_filter == 'Inactive':
-        conditions.append("s.is_active = 0")
-    
-    if class_filter != 'All':
-        conditions.append("s.class = %s")
-        values.append(class_filter)
-    
-    if conditions:
-        query += " AND " + " AND ".join(conditions)
-    
-    query += " ORDER BY s.class, s.last_name, s.first_name"
-    
-    data = db.execute_query(query, values, fetch=True)
+    data = report_data.student_list(class_filter, status_filter)
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title
@@ -178,33 +148,7 @@ def generate_attendance_summary_report(filename, start_date=None, end_date=None,
         bottomMargin=72
     )
     
-    # Get data
-    query = """
-        SELECT 
-            a.attendance_date,
-            COUNT(*) as total_students,
-            SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END) as present_count,
-            SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END) as absent_count,
-            SUM(CASE WHEN a.status = 'Late' THEN 1 ELSE 0 END) as late_count,
-            SUM(CASE WHEN a.status = 'Excused' THEN 1 ELSE 0 END) as excused_count,
-            ROUND(SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) as attendance_rate
-        FROM attendance a
-        JOIN students s ON a.student_id = s.student_id
-        WHERE a.attendance_date BETWEEN %s AND %s
-    """
-    
-    values = [start_date, end_date]
-    
-    if class_filter != 'All':
-        query += " AND s.class = %s"
-        values.append(class_filter)
-    
-    query += """
-        GROUP BY a.attendance_date
-        ORDER BY a.attendance_date DESC
-    """
-    
-    data = db.execute_query(query, values, fetch=True)
+    data = report_data.attendance_summary(start_date, end_date, class_filter)
     
     # Calculate totals
     total_days = len(data)
@@ -214,7 +158,7 @@ def generate_attendance_summary_report(filename, start_date=None, end_date=None,
     overall_rate = (total_present / total_students * 100) if total_students > 0 else 0
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title
@@ -323,41 +267,11 @@ def generate_student_attendance_report(filename, student_id, start_date=None, en
         bottomMargin=72
     )
     
-    # Get student info
-    student_query = """
-        SELECT 
-            student_code,
-            CONCAT(first_name, ' ', last_name) as student_name,
-            class,
-            parent_name,
-            parent_phone,
-            enrollment_date
-        FROM students
-        WHERE student_id = %s
-    """
-    
-    student_info = db.execute_query(student_query, (student_id,), fetch=True)
-    
-    if not student_info:
+    report = report_data.student_attendance(student_id, start_date, end_date)
+    if not report:
         return
-    
-    student_info = student_info[0]
-    
-    # Get attendance data
-    attendance_query = """
-        SELECT 
-            attendance_date,
-            status,
-            check_in_time,
-            check_out_time,
-            remarks
-        FROM attendance
-        WHERE student_id = %s
-            AND attendance_date BETWEEN %s AND %s
-        ORDER BY attendance_date DESC
-    """
-    
-    attendance_data = db.execute_query(attendance_query, (student_id, start_date, end_date), fetch=True)
+    student_info = report['student_info']
+    attendance_data = report['attendance_data']
     
     # Calculate statistics
     total_days = len(attendance_data)
@@ -369,7 +283,7 @@ def generate_student_attendance_report(filename, student_id, start_date=None, en
     attendance_rate = (present_days / total_days * 100) if total_days > 0 else 0
     
     # Create story
-    story = []
+    story = letterhead()
     styles = getSampleStyleSheet()
     
     # Title

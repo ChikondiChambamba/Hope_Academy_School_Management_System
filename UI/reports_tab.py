@@ -26,6 +26,11 @@ from reports.generators.inventory_reports import (
     generate_inventory_valuation_report
 )
 from UI.dialogs import DateRangeDialog, StudentSelectionDialog
+from reports import data as report_data
+from reports.generators.common import generate_table_report
+from utils.helpers import format_currency
+
+
 class ReportsTab:
     def __init__(self, parent):
         self.parent = parent
@@ -120,7 +125,8 @@ class ReportsTab:
                 ('students_with_balance', 'Students With Balance'),
                 ('students_unpaid', 'Students Unpaid'),
                 ('students_partial', 'Students Partial'),
-                ('students_carried_forward', 'Students Carried Forward')
+                ('students_carried_forward', 'Students Carried Forward'),
+                ('students_left_owing', 'Owed by Pupils Who Left')
             ],
             'Student Reports': [
                 ('student_list', 'Student List'),
@@ -143,7 +149,16 @@ class ReportsTab:
             cat_id = self.category_tree.insert('', 'end', text=category, open=True)
             
             for report_id, report_name in reports:
+                if report_id == 'teacher_assignments' and not self._classes_have_teachers():
+                    continue     # nothing to show until teachers are assigned to classes
                 self.category_tree.insert(cat_id, 'end', iid=report_id, text=report_name)
+
+    @staticmethod
+    def _classes_have_teachers():
+        try:
+            return bool(db.execute_query("SELECT 1 FROM classes WHERE teacher_id IS NOT NULL LIMIT 1", fetch=True))
+        except Exception:
+            return False
     
     def setup_report_configuration(self, parent):
         """Setup report configuration panel"""
@@ -247,7 +262,7 @@ class ReportsTab:
         report_configs = {
             'fee_collection': {
                 'name': 'Fee Collection Report',
-                'description': 'Generate report of all fee payments within a date range.',
+                'description': 'Every payment received between two dates (cash received, whatever term it was for).',
                 'config': self.setup_date_range_config
             },
             'expense': {
@@ -257,7 +272,8 @@ class ReportsTab:
             },
             'financial_summary': {
                 'name': 'Financial Summary',
-                'description': 'Generate comprehensive financial summary including revenue, expenses, and net balance.',
+                'description': ("Income, expenses and net balance for a term. Income is money paid against that term's "
+                                'fees and expenses are those recorded against the term, whatever their dates.'),
                 'config': self.setup_term_config
             },
             'student_fees': {
@@ -267,7 +283,7 @@ class ReportsTab:
             },
             'salary_report': {
                 'name': 'Salary Report',
-                'description': 'Generate staff salary report with base salary, allowances, advances, and net salary.',
+                'description': 'The payroll for a month, with the same figures and paid status as the Staff Salaries tab.',
                 'config': self.setup_salary_config
             },
             'students_with_balance': {
@@ -289,6 +305,13 @@ class ReportsTab:
                 'name': 'Students Carried Forward',
                 'description': 'Generate report of students with carried-forward balances from the previous term.',
                 'config': self.setup_balance_status_config
+            },
+            'students_left_owing': {
+                'name': 'Owed by Pupils Who Left',
+                'description': ('Pupils marked inactive who still owe money: the balance carried into the last '
+                                'term they were enrolled for, less anything paid since. Fees of the term in which '
+                                'they left are not included.'),
+                'config': self.setup_simple_config
             },
             'student_list': {
                 'name': 'Student List',
@@ -413,7 +436,7 @@ class ReportsTab:
         year_combo = ttk.Combobox(
             self.config_frame,
             textvariable=self.year_var,
-            values=['2023', '2024', '2025'],
+            values=report_data.academic_years(),
             width=10,
             state='readonly'
         )
@@ -424,7 +447,7 @@ class ReportsTab:
         term_combo = ttk.Combobox(
             self.config_frame,
             textvariable=self.term_var,
-            values=['Term 1', 'Term 2', 'Term 3', 'Annual'],
+            values=getattr(config.Config, 'TERMS', ['Term 1', 'Term 2', 'Term 3']),
             width=10,
             state='readonly'
         )
@@ -483,7 +506,7 @@ class ReportsTab:
         year_combo = ttk.Combobox(
             self.config_frame,
             textvariable=self.fee_year_var,
-            values=['2023', '2024', '2025'],
+            values=report_data.academic_years(),
             width=10,
             state='readonly'
         )
@@ -538,7 +561,7 @@ class ReportsTab:
         year_combo = ttk.Combobox(
             self.config_frame,
             textvariable=self.fee_year_var,
-            values=['2023', '2024', '2025'],
+            values=report_data.academic_years(),
             width=10,
             state='readonly'
         )
@@ -821,7 +844,7 @@ class ReportsTab:
             else:
                 params['balance_filter'] = 'Partial Only'
             
-        elif self.current_report in ['student_list', 'attendance_summary']:
+        elif self.current_report == 'student_list':
             params['class_filter'] = self.report_class_var.get()
             if hasattr(self, 'status_filter_var'):
                 params['status_filter'] = self.status_filter_var.get()
@@ -909,6 +932,8 @@ class ReportsTab:
                 return self.get_salary_report_data(params, preview)
             elif self.current_report in ['students_with_balance', 'students_unpaid', 'students_partial', 'students_carried_forward']:
                 return self.get_student_fees_data(params, preview)
+            elif self.current_report == 'students_left_owing':
+                return self.get_leavers_owing_data(params, preview)
             elif self.current_report == 'student_list':
                 return self.get_student_list_data(params, preview)
             elif self.current_report == 'attendance_summary':
@@ -927,72 +952,38 @@ class ReportsTab:
                 return self.get_teacher_assignments_data(params, preview)
             else:
                 return None
-                
-        except Exception as e:
-            print(f"Error generating report data: {e}")
-            return None
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Report %s failed", self.current_report)
+            raise
     
-    def get_fee_collection_data(self, params, preview=False):
-        """Get fee collection data"""
-        query = """
-            SELECT 
-                sf.payment_date,
-                s.student_code,
-                CONCAT(s.first_name, ' ', s.last_name) as student_name,
-                s.class,
-                ft.fee_name,
-                sf.amount_paid,
-                sf.payment_method,
-                sf.receipt_number
-            FROM student_fees sf
-            JOIN students s ON sf.student_id = s.student_id
-            JOIN fee_types ft ON sf.fee_type_id = ft.fee_type_id
-            WHERE sf.payment_date BETWEEN %s AND %s
-            ORDER BY sf.payment_date DESC
-        """
-        
-        if preview and getattr(config.Config, 'PREVIEW_LIMIT', 0) > 0:
-            query += f" LIMIT {config.Config.PREVIEW_LIMIT}"
-        
-        return db.execute_query(query, (params['start_date'], params['end_date']), fetch=True)
-    
-    def get_expense_data(self, params, preview=False):
-        """Get expense data"""
-        query = """
-            SELECT 
-                e.expense_date,
-                e.description,
-                e.category,
-                e.amount,
-                e.payment_method,
-                e.receipt_number,
-                i.item_name
-            FROM expenses e
-            LEFT JOIN inventory_items i ON e.item_id = i.item_id
-            WHERE e.expense_date BETWEEN %s AND %s
-            ORDER BY e.expense_date DESC
-        """
-        
-        if preview and getattr(config.Config, 'PREVIEW_LIMIT', 0) > 0:
-            query += f" LIMIT {config.Config.PREVIEW_LIMIT}"
-        
-        return db.execute_query(query, (params['start_date'], params['end_date']), fetch=True)
-    
-    def get_financial_summary_data(self, params, preview=False):
-        """Get financial summary data"""
-        from models.finance import FinancialManager
+    def _limit(self, rows, preview, cap=None):
+        """Cut a preview short (PDF and Excel always get every row)."""
+        limit = getattr(config.Config, 'PREVIEW_LIMIT', 0) or 0
+        if cap:
+            limit = min(limit, cap) if limit else cap
+        return rows[:limit] if (preview and limit > 0 and rows) else rows
 
-        term_summary = FinancialManager.get_term_financial_summary(
-            academic_year=params['academic_year'],
-            term=params.get('term')
-        )
+    def get_fee_collection_data(self, params, preview=False):
+        return self._limit(report_data.fee_collection(params['start_date'], params['end_date']), preview)
+
+    def get_expense_data(self, params, preview=False):
+        return self._limit(report_data.expenses_between(params['start_date'], params['end_date']), preview)
+
+    def get_financial_summary_data(self, params, preview=False):
+        from models.finance import FinancialManager
+        summary = FinancialManager.get_term_financial_summary(
+            academic_year=params['academic_year'], term=params.get('term'))
         return {
-            'total_fees': term_summary.get('total_income', 0),
-            'expenses': term_summary.get('expense_categories', []),
-            'total_expenses': term_summary.get('total_expenses', 0),
-            'net_balance': term_summary.get('net_balance', 0)
+            'academic_year': summary.get('academic_year'),
+            'term': summary.get('term'),
+            'total_income': summary.get('total_income', 0),
+            'total_expenses': summary.get('total_expenses', 0),
+            'net_balance': summary.get('net_balance', 0),
+            'expenses_by_category': summary.get('expense_categories', []),
+            'monthly_breakdown': summary.get('monthly_breakdown', []),
         }
-    
+
     def get_student_fees_data(self, params, preview=False):
         """Get student fees data"""
         report = build_student_fees_report_data(
@@ -1009,292 +1000,39 @@ class ReportsTab:
         return report
     
     def get_student_list_data(self, params, preview=False):
-        """Get student list data"""
-        query = """
-            SELECT 
-                s.student_code,
-                CONCAT(s.first_name, ' ', s.last_name) as student_name,
-                s.class,
-                s.birth_date,
-                s.parent_name,
-                s.parent_phone,
-                s.enrollment_date,
-                CASE WHEN s.is_active = 1 THEN 'Active' ELSE 'Inactive' END as status
-            FROM students s
-            WHERE 1=1
-        """
-        
-        conditions = []
-        values = []
-        
-        # Add status filter
-        if params.get('status_filter') == 'Active':
-            conditions.append("s.is_active = 1")
-        elif params.get('status_filter') == 'Inactive':
-            conditions.append("s.is_active = 0")
-        
-        # Add class filter
-        if params['class_filter'] != 'All':
-            conditions.append("s.class = %s")
-            values.append(params['class_filter'])
-        
-        if conditions:
-            query += " AND " + " AND ".join(conditions)
-        
-        query += " ORDER BY s.class, s.last_name, s.first_name"
-        
-        if preview and getattr(config.Config, 'PREVIEW_LIMIT', 0) > 0:
-            query += f" LIMIT {config.Config.PREVIEW_LIMIT}"
-        
-        return db.execute_query(query, values, fetch=True)
+        return self._limit(report_data.student_list(params['class_filter'], params.get('status_filter', 'Active')), preview)
 
     def get_salary_report_data(self, params, preview=False):
-        """Get salary report data"""
-        year_month = (params.get('year_month') or date.today().strftime('%Y-%m')).strip()
-        try:
-            start_date = datetime.strptime(f"{year_month}-01", "%Y-%m-%d").date()
-        except Exception:
-            start_date = date.today().replace(day=1)
-            year_month = start_date.strftime('%Y-%m')
-        if start_date.month == 12:
-            end_exclusive = date(start_date.year + 1, 1, 1)
-        else:
-            end_exclusive = date(start_date.year, start_date.month + 1, 1)
+        return self._limit(report_data.salary(params.get('year_month')), preview)
 
-        query = """
-            SELECT
-                t.teacher_code,
-                CONCAT(t.first_name, ' ', t.last_name) AS teacher_name,
-                COALESCE(t.salary_amount, 0) AS base_salary,
-                COALESCE(t.allowance_amount, 0) AS allowance,
-                COALESCE(SUM(CASE
-                    WHEN tsa.status IN ('Approved', 'Deducted')
-                     AND tsa.advance_date >= %s
-                     AND tsa.advance_date < %s
-                    THEN tsa.advance_amount
-                    ELSE 0
-                END), 0) AS total_advances,
-                (COALESCE(t.salary_amount, 0) + COALESCE(t.allowance_amount, 0)
-                    - COALESCE(SUM(CASE
-                        WHEN tsa.status IN ('Approved', 'Deducted')
-                         AND tsa.advance_date >= %s
-                         AND tsa.advance_date < %s
-                        THEN tsa.advance_amount
-                        ELSE 0
-                    END), 0)) AS net_salary
-            FROM teachers t
-            LEFT JOIN teacher_salary_advances tsa ON tsa.teacher_id = t.teacher_id
-            WHERE t.is_active = 1
-            GROUP BY t.teacher_id, t.teacher_code, t.first_name, t.last_name, t.salary_amount, t.allowance_amount
-            ORDER BY t.last_name, t.first_name
-        """
+    def get_leavers_owing_data(self, params, preview=False):
+        return self._limit(report_data.leavers_owing(), preview)
 
-        rows = db.execute_query(query, (start_date, end_exclusive, start_date, end_exclusive), fetch=True) or []
-        out = []
-        for row in rows:
-            out.append({
-                'payroll_month': year_month,
-                'teacher_code': row.get('teacher_code'),
-                'teacher_name': row.get('teacher_name'),
-                'base_salary': float(row.get('base_salary') or 0),
-                'allowance': float(row.get('allowance') or 0),
-                'total_advances': float(row.get('total_advances') or 0),
-                'net_salary': float(row.get('net_salary') or 0),
-            })
-
-        if preview and getattr(config.Config, 'PREVIEW_LIMIT', 0) > 0:
-            return out[:config.Config.PREVIEW_LIMIT]
-        return out
-    
     def get_attendance_summary_data(self, params, preview=False):
-        """Get attendance summary data"""
-        query = """
-            SELECT 
-                a.attendance_date,
-                COUNT(*) as total_students,
-                SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END) as present_count,
-                SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END) as absent_count,
-                SUM(CASE WHEN a.status = 'Late' THEN 1 ELSE 0 END) as late_count,
-                SUM(CASE WHEN a.status = 'Excused' THEN 1 ELSE 0 END) as excused_count,
-                ROUND(SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) as attendance_rate
-            FROM attendance a
-            JOIN students s ON a.student_id = s.student_id
-            WHERE a.attendance_date BETWEEN %s AND %s
-        """
-        
-        values = [params['start_date'], params['end_date']]
-        
-        if params['class_filter'] != 'All':
-            query += " AND s.class = %s"
-            values.append(params['class_filter'])
-        
-        query += """
-            GROUP BY a.attendance_date
-            ORDER BY a.attendance_date DESC
-        """
-        
-        if preview and getattr(config.Config, 'PREVIEW_LIMIT', 0) > 0:
-            # Use PREVIEW_LIMIT for attendance as well; default behavior mimics previous 30-row preview
-            limit = min(config.Config.PREVIEW_LIMIT, 30) if config.Config.PREVIEW_LIMIT > 0 else 0
-            if limit > 0:
-                query += f" LIMIT {limit}"
-        
-        return db.execute_query(query, values, fetch=True)
-    
+        rows = report_data.attendance_summary(params['start_date'], params['end_date'], params['class_filter'])
+        return self._limit(rows, preview, cap=30)
+
     def get_student_attendance_data(self, params, preview=False):
-        """Get individual student attendance data"""
-        # Get student info
-        student_query = """
-            SELECT 
-                student_code,
-                CONCAT(first_name, ' ', last_name) as student_name,
-                class
-            FROM students
-            WHERE student_id = %s
-        """
-        student_info = db.execute_query(student_query, (params['student_id'],), fetch=True)
-        
-        if not student_info:
-            return None
-        
-        # Get attendance records
-        attendance_query = """
-            SELECT 
-                attendance_date,
-                status,
-                check_in_time,
-                check_out_time,
-                remarks
-            FROM attendance
-            WHERE student_id = %s
-                AND attendance_date BETWEEN %s AND %s
-            ORDER BY attendance_date DESC
-        """
-        
-        attendance_data = db.execute_query(attendance_query, 
-                                         (params['student_id'], params['start_date'], params['end_date']), 
-                                         fetch=True)
-        
-        if preview and attendance_data:
-            limit = min(config.Config.PREVIEW_LIMIT, 30) if config.Config.PREVIEW_LIMIT > 0 else 0
-            if limit > 0:
-                attendance_data = attendance_data[:limit]
-        
-        return {
-            'student_info': student_info[0],
-            'attendance_data': attendance_data
-        }
-    
+        report = report_data.student_attendance(params['student_id'], params['start_date'], params['end_date'])
+        if report:
+            report['attendance_data'] = self._limit(report['attendance_data'], preview, cap=30)
+        return report
+
     def get_inventory_list_data(self, params, preview=False):
-        """Get inventory list data"""
-        query = """
-            SELECT 
-                item_code,
-                item_name,
-                category,
-                quantity,
-                unit_price,
-                total_value,
-                min_quantity,
-                max_quantity,
-                location,
-                supplier,
-                last_restocked
-            FROM inventory_items
-            WHERE 1=1
-        """
-        
-        conditions = []
-        values = []
-        
-        if params['category_filter'] != 'All':
-            conditions.append("category = %s")
-            values.append(params['category_filter'])
-        
-        if conditions:
-            query += " AND " + " AND ".join(conditions)
-        
-        query += " ORDER BY category, item_name"
-        
-        if preview and getattr(config.Config, 'PREVIEW_LIMIT', 0) > 0:
-            query += f" LIMIT {config.Config.PREVIEW_LIMIT}"
-        
-        return db.execute_query(query, values, fetch=True)
-    
+        return self._limit(report_data.inventory_list(params['category_filter']), preview)
+
     def get_low_stock_data(self, params, preview=False):
-        """Get low stock data"""
-        query = """
-            SELECT 
-                item_code,
-                item_name,
-                category,
-                quantity,
-                min_quantity,
-                unit_price,
-                total_value,
-                (min_quantity - quantity) as reorder_quantity
-            FROM inventory_items
-            WHERE quantity < min_quantity
-            ORDER BY (min_quantity - quantity) DESC
-        """
-        
-        if preview and getattr(config.Config, 'PREVIEW_LIMIT', 0) > 0:
-            query += f" LIMIT {config.Config.PREVIEW_LIMIT}"
-        
-        return db.execute_query(query, fetch=True)
-    
+        return self._limit(report_data.low_stock(), preview)
+
     def get_inventory_valuation_data(self, params, preview=False):
-        """Get inventory valuation data"""
-        query = """
-            SELECT 
-                category,
-                COUNT(*) as item_count,
-                SUM(quantity) as total_quantity,
-                SUM(total_value) as total_value
-            FROM inventory_items
-            GROUP BY category
-            ORDER BY total_value DESC
-        """
-        
-        return db.execute_query(query, fetch=True)
-    
+        return report_data.inventory_valuation()
+
     def get_class_list_data(self, params, preview=False):
-        """Get class list data"""
-        query = """
-            SELECT 
-                class AS class_name,
-                COUNT(*) as student_count,
-                MIN(enrollment_date) as oldest_enrollment,
-                MAX(enrollment_date) as latest_enrollment
-            FROM students
-            WHERE is_active = 1
-            GROUP BY class
-            ORDER BY class
-        """
-        
-        return db.execute_query(query, fetch=True)
-    
+        return report_data.class_list()
+
     def get_teacher_assignments_data(self, params, preview=False):
-        """Get teacher assignments data"""
-        query = """
-            SELECT 
-                t.teacher_code,
-                CONCAT(t.first_name, ' ', t.last_name) as teacher_name,
-                t.subject_specialization,
-                c.class_name,
-                c.room_number,
-                COUNT(sc.student_id) as student_count
-            FROM teachers t
-            JOIN classes c ON t.teacher_id = c.teacher_id
-            LEFT JOIN student_classes sc ON c.class_id = sc.class_id
-            WHERE t.is_active = 1
-            GROUP BY t.teacher_id, t.teacher_code, t.first_name, t.last_name, 
-                     t.subject_specialization, c.class_name, c.room_number
-            ORDER BY t.last_name, t.first_name
-        """
-        
-        return db.execute_query(query, fetch=True)
-    
+        return report_data.teacher_assignments()
+
     def show_preview_window(self, data):
         """Show preview window with report data"""
         preview_window = tk.Toplevel(self.frame)
@@ -1377,14 +1115,13 @@ class ReportsTab:
         
         for key, value in data.items():
             if isinstance(value, list):
-                text += f"{key.replace('_', ' ').title()}:\n"
-                for item in value:
-                    if isinstance(item, dict):
-                        for subkey, subvalue in item.items():
-                            text += f"  {subkey}: {subvalue}\n"
-                    else:
+                text += f"\n{key.replace('_', ' ').title()}:\n"
+                if value and all(isinstance(item, dict) for item in value):
+                    text += self.format_list_data(value) + "\n\n"
+                else:
+                    for item in value:
                         text += f"  {item}\n"
-                text += "\n"
+                    text += "\n"
             elif isinstance(value, dict):
                 text += f"{key.replace('_', ' ').title()}:\n"
                 for subkey, subvalue in value.items():
@@ -1549,6 +1286,38 @@ class ReportsTab:
                 generate_low_stock_report(filename)
             elif self.current_report == 'inventory_valuation':
                 generate_inventory_valuation_report(filename)
+            elif self.current_report == 'students_left_owing':
+                rows = report_data.leavers_owing()
+                money = lambda v: format_currency(float(v or 0))
+                generate_table_report(
+                    filename, "Owed by Pupils Who Left",
+                    [('student_code', 'Code', 0.75, None), ('student_name', 'Pupil', 1.6, None),
+                     ('class', 'Class', 0.8, None), ('last_term', 'Last term', 1.2, None),
+                     ('carried_in', 'Carried in', 0.9, money), ('paid_since', 'Paid since', 0.9, money),
+                     ('owed', 'Owed', 0.9, money), ('parent_name', 'Parent', 1.4, None),
+                     ('parent_phone', 'Phone', 1.0, None)],
+                    rows, wide=True,
+                    subtitle_lines=["Balance carried into the last term each pupil was enrolled for, less "
+                                    "payments since. Fees of the term in which they left are not included."],
+                    totals={'Pupils:': str(len(rows)), 'Total owed:': money(sum(r['owed'] for r in rows))},
+                    empty_message="No pupil who has left owes money.")
+            elif self.current_report == 'class_list':
+                rows = report_data.class_list()
+                generate_table_report(
+                    filename, "Class List",
+                    [('class_name', 'Class', 1.6, None), ('student_count', 'Pupils', 0.8, None),
+                     ('oldest_enrollment', 'Earliest enrolment', 1.5, None),
+                     ('latest_enrollment', 'Latest enrolment', 1.5, None)],
+                    rows, totals={'Classes:': str(len(rows)),
+                                  'Active pupils:': str(sum(int(r['student_count'] or 0) for r in rows))})
+            elif self.current_report == 'teacher_assignments':
+                rows = report_data.teacher_assignments()
+                generate_table_report(
+                    filename, "Teacher Assignments",
+                    [('teacher_code', 'Code', 0.8, None), ('teacher_name', 'Teacher', 1.7, None),
+                     ('subject_specialization', 'Subject', 1.4, None), ('class_name', 'Class', 1.0, None),
+                     ('room_number', 'Room', 0.7, None), ('student_count', 'Pupils', 0.7, None)],
+                    rows, empty_message="No teachers are assigned to classes yet.")
             else:
                 messagebox.showinfo("Info", f"PDF generation for {self.current_report} is not yet implemented.")
                 return

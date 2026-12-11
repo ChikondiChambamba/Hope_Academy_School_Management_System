@@ -73,6 +73,9 @@ class Application:
             FeeType.ensure_fee_rule_columns()
             FeePayment._ensure_void_table()
             FinancialManager._ensure_salary_monthly_table()
+            FinancialManager._ensure_term_rollover_tables()
+            from models.finance_term_basis import ensure_fee_term_basis_mysql
+            ensure_fee_term_basis_mysql()     # once: payments count in their fee's term
             return
         cfg = config.Config.DB_CONFIG
         if not messagebox.askyesno(

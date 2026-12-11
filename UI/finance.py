@@ -60,7 +60,7 @@ class FinanceTab:
         """Refresh term header labels in finance pages."""
         year, term = self._current_finance_view()
         start_date, end_date = config.Config.get_term_date_range(term)
-        if start_date and end_date:
+        if start_date and end_date and year == config.Config.CURRENT_ACADEMIC_YEAR:   # dates are this year's
             label = f"Viewing {year} | {term} | {start_date} to {end_date}"
         else:
             label = f"Viewing {year} | {term}"
